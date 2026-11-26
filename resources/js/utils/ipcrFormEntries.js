@@ -20,6 +20,38 @@ function sameFunctionGroup(last, row) {
     return rowTitle(last) === rowTitle(row);
 }
 
+export function formatOpcrPeriod(year, quarters) {
+    const selected = [...new Set((quarters || [])
+        .map(Number)
+        .filter((quarter) => quarter >= 1 && quarter <= 4))]
+        .sort((a, b) => a - b);
+    const monthRanges = [
+        ['January', 'March'],
+        ['April', 'June'],
+        ['July', 'September'],
+        ['October', 'December'],
+    ];
+
+    if (!selected.length) {
+        return String(year || '');
+    }
+
+    const ranges = [];
+    let start = selected[0];
+    let previous = start;
+
+    for (const quarter of selected.slice(1)) {
+        if (quarter !== previous + 1) {
+            ranges.push(`${monthRanges[start - 1][0]} - ${monthRanges[previous - 1][1]}`);
+            start = quarter;
+        }
+        previous = quarter;
+    }
+    ranges.push(`${monthRanges[start - 1][0]} - ${monthRanges[previous - 1][1]}`);
+
+    return `${ranges.join(', ')}, ${year || ''}`;
+}
+
 export function itemsToFormEntries(items) {
     const entries = [];
     let current = null;
@@ -37,14 +69,25 @@ export function itemsToFormEntries(items) {
             entries.push(current);
         }
         current.title = rowTitle(item);
-        current.items.push({
+        const formItem = {
             id: item.id ?? null,
             _uid: item.id ?? `i-${Date.now()}-${Math.random()}`,
             description: item.description ?? '',
             weight: item.weight != null && item.weight !== '' ? Number(item.weight) : null,
             annual_office_target: item.annual_office_target ?? '',
             individual_annual_targets: item.individual_annual_targets ?? '',
-        });
+        };
+        if (Object.prototype.hasOwnProperty.call(item, 'allotted_budget')) {
+            formItem.allotted_budget = item.allotted_budget ?? '';
+            formItem.divisions_accountable = item.divisions_accountable ?? '';
+            formItem.actual_accomplishments = item.actual_accomplishments ?? '';
+            formItem.rating_quality = item.rating_quality ?? '';
+            formItem.rating_efficiency = item.rating_efficiency ?? '';
+            formItem.rating_timeliness = item.rating_timeliness ?? '';
+            formItem.average = item.average ?? '';
+            formItem.remarks = item.remarks ?? '';
+        }
+        current.items.push(formItem);
     }
 
     if (!entries.some((entry) => entry.function_type === 'core')) {
@@ -94,17 +137,32 @@ export function flattenFormEntries(entries) {
             const functionGroup = group;
             group += 1;
 
-            return (entry.items || []).map((item) => ({
-                id: item.id ?? null,
-                function_type: entry.function_type,
-                function_group: functionGroup,
-                sort_order: sortOrder++,
-                title: entry.title,
-                description: item.description,
-                weight: item.weight === '' || item.weight == null ? null : item.weight,
-                annual_office_target: item.annual_office_target,
-                individual_annual_targets: item.individual_annual_targets,
-            }));
+            return (entry.items || []).map((item) => {
+                const row = {
+                    id: item.id ?? null,
+                    function_type: entry.function_type,
+                    function_group: functionGroup,
+                    sort_order: sortOrder++,
+                    title: entry.title,
+                    description: item.description,
+                    weight: item.weight === '' || item.weight == null ? null : item.weight,
+                    annual_office_target: item.annual_office_target,
+                    individual_annual_targets: item.individual_annual_targets,
+                };
+
+                if (Object.prototype.hasOwnProperty.call(item, 'allotted_budget')) {
+                    row.allotted_budget = item.allotted_budget;
+                    row.divisions_accountable = item.divisions_accountable;
+                    row.actual_accomplishments = item.actual_accomplishments;
+                    row.rating_quality = item.rating_quality === '' ? null : item.rating_quality;
+                    row.rating_efficiency = item.rating_efficiency === '' ? null : item.rating_efficiency;
+                    row.rating_timeliness = item.rating_timeliness === '' ? null : item.rating_timeliness;
+                    row.average = item.average === '' ? null : item.average;
+                    row.remarks = item.remarks;
+                }
+
+                return row;
+            });
         });
 }
 

@@ -11,6 +11,9 @@ use App\Models\IpcrFormTemplate;
 use App\Models\IpcrFormTemplateItem;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Inertia\Testing\AssertableInertia;
 use Tests\TestCase;
 
 class FormTemplateWorkflowTest extends TestCase
@@ -284,6 +287,117 @@ class FormTemplateWorkflowTest extends TestCase
             'title' => null,
             'description' => 'Indicator B',
         ]);
+    }
+
+    public function test_admin_can_upload_and_replace_opcr_signatures_with_auto_filled_dates(): void
+    {
+        Storage::fake('local');
+
+        $admin = User::factory()->create(['role' => UserRole::Administrator]);
+        $year = (int) now()->year;
+
+        $this->actingAs($admin)->post(route('admin.forms.store'), [
+            'title' => 'Signed OPCR',
+            'evaluation_year' => $year,
+            'included_quarters' => [1, 2],
+            'director_signature' => UploadedFile::fake()->image('director.png'),
+            'chairperson_signature' => UploadedFile::fake()->image('chairperson.png'),
+            'entries' => $this->spmsEntries(),
+        ])->assertSessionHasNoErrors();
+
+        $template = IpcrFormTemplate::query()->firstOrFail();
+        $this->assertSame(now('Asia/Manila')->toDateString(), $template->approval_date->toDateString());
+        Storage::disk('local')->assertExists($template->director_signature_path);
+        Storage::disk('local')->assertExists($template->chairperson_signature_path);
+
+        $directorUrl = route('admin.forms.signature', ['form' => $template, 'signer' => 'director']);
+        $this->actingAs($admin)->get(route('admin.forms.show', $template))
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('Admin/Forms/Show')
+                ->where('template.directorSignatureUrl', $directorUrl)
+                ->where('template.opcrDate', now('Asia/Manila')->format('F j, Y')));
+
+        $this->actingAs($admin)->get($directorUrl)
+            ->assertOk()
+            ->assertHeader('content-type', 'image/png');
+
+        $this->actingAs($admin)->get(route('admin.forms.edit', $template))
+            ->assertInertia(fn (AssertableInertia $page) => $page
+                ->component('Admin/Forms/Edit')
+                ->where('template.directorSignatureUrl', $directorUrl)
+                ->where('template.opcrDate', now('Asia/Manila')->format('F j, Y')));
+
+        $employee = User::factory()->create(['role' => UserRole::Employee]);
+        $this->actingAs($employee)->get($directorUrl)->assertForbidden();
+
+        $oldDirectorPath = $template->director_signature_path;
+        $entries = $this->spmsEntries();
+        $entries[0]['id'] = $template->items()->where('function_type', 'core')->value('id');
+        $entries[1]['id'] = $template->items()->where('function_type', 'strategic')->value('id');
+
+        $this->actingAs($admin)->patch(route('admin.forms.update', $template), [
+            'title' => 'Signed OPCR',
+            'evaluation_year' => $year,
+            'included_quarters' => [1, 2],
+            'director_signature' => UploadedFile::fake()->image('director-updated.png'),
+            'entries' => $entries,
+        ])->assertSessionHasNoErrors();
+
+        $template->refresh();
+        $this->assertSame(now('Asia/Manila')->toDateString(), $template->approval_date->toDateString());
+        $this->assertNotSame($oldDirectorPath, $template->director_signature_path);
+        Storage::disk('local')->assertMissing($oldDirectorPath);
+        Storage::disk('local')->assertExists($template->chairperson_signature_path);
+    }
+
+    public function test_admin_opcr_table_cells_are_saved_and_updated(): void
+    {
+        $admin = User::factory()->create(['role' => UserRole::Administrator]);
+        $year = (int) now()->year;
+        $entries = $this->spmsEntries();
+        $entries[0] = [
+            ...$entries[0],
+            'allotted_budget' => '125,000.00',
+            'divisions_accountable' => 'Technical Division / MIS Unit',
+            'actual_accomplishments' => 'Published the regional statistical bulletin.',
+            'rating_quality' => 5,
+            'rating_efficiency' => 4,
+            'rating_timeliness' => 5,
+            'average' => 4.67,
+            'remarks' => 'Completed within the reporting period.',
+        ];
+
+        $this->actingAs($admin)->post(route('admin.forms.store'), [
+            'title' => 'OPCR template',
+            'evaluation_year' => $year,
+            'included_quarters' => [1, 2],
+            'entries' => $entries,
+        ])->assertSessionHasNoErrors();
+
+        $template = IpcrFormTemplate::query()->firstOrFail();
+        $this->assertSame(['core', 'strategic'], $template->items()->pluck('function_type')->all());
+        $item = $template->items()->where('function_type', 'core')->firstOrFail();
+        $this->assertSame('125,000.00', $item->allotted_budget);
+        $this->assertSame('Technical Division / MIS Unit', $item->divisions_accountable);
+        $this->assertSame('Published the regional statistical bulletin.', $item->actual_accomplishments);
+        $this->assertEquals(4.67, (float) $item->average);
+        $this->assertSame('Completed within the reporting period.', $item->remarks);
+
+        $entries[0]['id'] = $item->id;
+        $entries[1]['id'] = $template->items()->where('function_type', 'strategic')->value('id');
+        $entries[0]['actual_accomplishments'] = 'Published the final bulletin.';
+        $entries[0]['average'] = 4.75;
+
+        $this->actingAs($admin)->patch(route('admin.forms.update', $template), [
+            'title' => 'OPCR template',
+            'evaluation_year' => $year,
+            'included_quarters' => [1, 2],
+            'entries' => $entries,
+        ])->assertSessionHasNoErrors();
+
+        $item->refresh();
+        $this->assertSame('Published the final bulletin.', $item->actual_accomplishments);
+        $this->assertEquals(4.75, (float) $item->average);
     }
 
     public function test_untitled_core_functions_keep_separate_groups_and_order(): void

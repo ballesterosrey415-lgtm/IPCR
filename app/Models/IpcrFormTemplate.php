@@ -20,6 +20,14 @@ class IpcrFormTemplate extends Model
         'status',
         'assigned_at',
         'included_quarters',
+        'director_signature_path',
+        'chairperson_signature_path',
+        'approval_date',
+    ];
+
+    protected $hidden = [
+        'director_signature_path',
+        'chairperson_signature_path',
     ];
 
     protected function casts(): array
@@ -28,6 +36,7 @@ class IpcrFormTemplate extends Model
             'status' => FormTemplateStatus::class,
             'assigned_at' => 'datetime',
             'included_quarters' => 'array',
+            'approval_date' => 'date',
         ];
     }
 

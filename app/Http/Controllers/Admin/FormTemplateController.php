@@ -13,12 +13,18 @@ use App\Support\IpcrIncludedQuarters;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Illuminate\Http\UploadedFile;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class FormTemplateController extends Controller
 {
+    private const OPCR_TIMEZONE = 'Asia/Manila';
+
     public function index(): RedirectResponse
     {
         return redirect()->route('dashboard', ['tab' => 'forms']);
@@ -54,6 +60,7 @@ class FormTemplateController extends Controller
                 'status' => FormTemplateStatus::Draft,
             ]);
 
+            $this->storeUploadedSignatures($template, $data);
             $this->syncItems($template, $data['entries']);
 
             AuditLogger::log($request->user()->id, 'ipcr.form.created', $template, null, $request);
@@ -74,6 +81,7 @@ class FormTemplateController extends Controller
         return Inertia::render('Admin/Forms/Show', [
             'template' => [
                 ...$form->toArray(),
+                ...$this->signatureDisplayProps($form),
                 'weight_summary' => $totals,
                 'meets_submit_requirement' => CommitmentWeightRules::meetsSpmsSplit(
                     $totals['core'],
@@ -89,7 +97,10 @@ class FormTemplateController extends Controller
         $totals = CommitmentWeightRules::totalsFromRows($form->items);
 
         return Inertia::render('Admin/Forms/Edit', [
-            'template' => $form,
+            'template' => [
+                ...$form->toArray(),
+                ...$this->signatureDisplayProps($form),
+            ],
             'weightSummary' => [
                 ...$totals,
                 'core_remaining' => round(max(0, CommitmentWeightRules::CORE_CAP - $totals['core']), 2),
@@ -115,7 +126,7 @@ class FormTemplateController extends Controller
         $data['period_label'] = IpcrIncludedQuarters::periodLabel((int) $data['evaluation_year'], $quarters);
         $this->assertWeights($data['entries'], false);
 
-        DB::transaction(function () use ($request, $form, $data) {
+        $oldSignaturePaths = DB::transaction(function () use ($request, $form, $data) {
             $form->update([
                 'evaluation_year' => $data['evaluation_year'],
                 'evaluation_quarter' => $data['evaluation_quarter'],
@@ -124,9 +135,16 @@ class FormTemplateController extends Controller
                 'title' => $data['title'] ?: $this->defaultTitle($data),
             ]);
 
+            $oldPaths = $this->storeUploadedSignatures($form, $data);
             $this->syncItems($form, $data['entries']);
             AuditLogger::log($request->user()->id, 'ipcr.form.updated', $form, null, $request);
+
+            return $oldPaths;
         });
+
+        if ($oldSignaturePaths !== []) {
+            Storage::disk('local')->delete($oldSignaturePaths);
+        }
 
         return redirect()
             ->route('admin.forms.show', $form)
@@ -136,6 +154,10 @@ class FormTemplateController extends Controller
     public function destroy(Request $request, IpcrFormTemplate $form): RedirectResponse
     {
         $id = $form->id;
+        $signaturePaths = array_values(array_filter([
+            $form->director_signature_path,
+            $form->chairperson_signature_path,
+        ]));
 
         DB::transaction(function () use ($form) {
             Commitment::query()
@@ -152,11 +174,35 @@ class FormTemplateController extends Controller
             $form->delete();
         });
 
+        if ($signaturePaths !== []) {
+            Storage::disk('local')->delete($signaturePaths);
+        }
+
         AuditLogger::log($request->user()->id, 'ipcr.form.deleted', null, ['id' => $id], $request);
 
         return redirect()
             ->route('dashboard', ['tab' => 'forms'])
             ->with('status', 'IPCR form removed. Employee copies were kept.');
+    }
+
+    public function signature(IpcrFormTemplate $form, string $signer): StreamedResponse
+    {
+        $path = match ($signer) {
+            'director' => $form->director_signature_path,
+            'chairperson' => $form->chairperson_signature_path,
+            default => null,
+        };
+
+        abort_unless(is_string($path) && Storage::disk('local')->exists($path), 404);
+
+        $filename = 'opcr-'.$signer.'-signature.'.pathinfo($path, PATHINFO_EXTENSION);
+        $mime = Storage::disk('local')->mimeType($path) ?? 'image/png';
+
+        return Storage::disk('local')->response($path, $filename, [
+            'Content-Type' => $mime,
+            'Content-Disposition' => 'inline; filename="'.str_replace('"', '', $filename).'"',
+            'Cache-Control' => 'private, max-age=3600',
+        ]);
     }
 
     /**
@@ -179,6 +225,7 @@ class FormTemplateController extends Controller
 
                 return [
                     ...$template->toArray(),
+                    ...$this->signatureDisplayProps($template),
                     'weight_summary' => $totals,
                     'meets_submit_requirement' => CommitmentWeightRules::meetsSpmsSplit(
                         $totals['core'],
@@ -196,6 +243,7 @@ class FormTemplateController extends Controller
                 'year' => $year,
                 'quarter' => $quarter,
             ],
+            'opcrDate' => now(self::OPCR_TIMEZONE)->format('F j, Y'),
             'formWeightSummary' => [
                 'core' => 0,
                 'strategic' => 0,
@@ -230,9 +278,75 @@ class FormTemplateController extends Controller
             'entries.*.weight' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'entries.*.annual_office_target' => ['nullable', 'string', 'max:255'],
             'entries.*.individual_annual_targets' => ['nullable', 'string', 'max:255'],
+            'entries.*.allotted_budget' => ['nullable', 'string', 'max:255'],
+            'entries.*.divisions_accountable' => ['nullable', 'string', 'max:8000'],
+            'entries.*.actual_accomplishments' => ['nullable', 'string', 'max:8000'],
+            'entries.*.rating_quality' => ['nullable', 'numeric', 'min:0', 'max:5'],
+            'entries.*.rating_efficiency' => ['nullable', 'numeric', 'min:0', 'max:5'],
+            'entries.*.rating_timeliness' => ['nullable', 'numeric', 'min:0', 'max:5'],
+            'entries.*.average' => ['nullable', 'numeric', 'min:0', 'max:5'],
+            'entries.*.remarks' => ['nullable', 'string', 'max:8000'],
+            'director_signature' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'chairperson_signature' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
         ]);
 
         return $data;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return list<string>
+     */
+    private function storeUploadedSignatures(IpcrFormTemplate $template, array $data): array
+    {
+        $oldPaths = [];
+        $updates = [];
+
+        foreach ([
+            'director_signature' => 'director_signature_path',
+            'chairperson_signature' => 'chairperson_signature_path',
+        ] as $input => $column) {
+            $file = $data[$input] ?? null;
+
+            if (! $file instanceof UploadedFile) {
+                continue;
+            }
+
+            if ($template->{$column} !== null) {
+                $oldPaths[] = $template->{$column};
+            }
+
+            $path = $file->store('opcr-signatures/'.$template->id, 'local');
+            if (! is_string($path)) {
+                throw new RuntimeException('Unable to store the uploaded OPCR signature.');
+            }
+
+            $updates[$column] = $path;
+        }
+
+        if ($updates !== []) {
+            $updates['approval_date'] = now(self::OPCR_TIMEZONE)->toDateString();
+            $template->update($updates);
+        }
+
+        return $oldPaths;
+    }
+
+    /**
+     * @return array{directorSignatureUrl: ?string, chairpersonSignatureUrl: ?string, opcrDate: string}
+     */
+    private function signatureDisplayProps(IpcrFormTemplate $template): array
+    {
+        return [
+            'directorSignatureUrl' => $template->director_signature_path
+                ? route('admin.forms.signature', ['form' => $template, 'signer' => 'director'])
+                : null,
+            'chairpersonSignatureUrl' => $template->chairperson_signature_path
+                ? route('admin.forms.signature', ['form' => $template, 'signer' => 'chairperson'])
+                : null,
+            'opcrDate' => $template->approval_date?->format('F j, Y')
+                ?? now(self::OPCR_TIMEZONE)->format('F j, Y'),
+        ];
     }
 
     /**
@@ -290,6 +404,14 @@ class FormTemplateController extends Controller
                 'weight' => $this->normalizeWeight($entry['weight'] ?? null),
                 'annual_office_target' => $entry['annual_office_target'] ?? null,
                 'individual_annual_targets' => $entry['individual_annual_targets'] ?? null,
+                'allotted_budget' => $entry['allotted_budget'] ?? null,
+                'divisions_accountable' => $entry['divisions_accountable'] ?? null,
+                'actual_accomplishments' => $entry['actual_accomplishments'] ?? null,
+                'rating_quality' => $entry['rating_quality'] ?? null,
+                'rating_efficiency' => $entry['rating_efficiency'] ?? null,
+                'rating_timeliness' => $entry['rating_timeliness'] ?? null,
+                'average' => $entry['average'] ?? null,
+                'remarks' => $entry['remarks'] ?? null,
             ];
 
             $id = isset($entry['id']) ? (int) $entry['id'] : 0;

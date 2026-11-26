@@ -18,6 +18,14 @@ class IpcrFormTemplateItem extends Model
         'weight',
         'annual_office_target',
         'individual_annual_targets',
+        'allotted_budget',
+        'divisions_accountable',
+        'actual_accomplishments',
+        'rating_quality',
+        'rating_efficiency',
+        'rating_timeliness',
+        'average',
+        'remarks',
     ];
 
     protected function casts(): array
@@ -26,6 +34,10 @@ class IpcrFormTemplateItem extends Model
             'sort_order' => 'integer',
             'function_group' => 'integer',
             'weight' => 'decimal:2',
+            'rating_quality' => 'decimal:2',
+            'rating_efficiency' => 'decimal:2',
+            'rating_timeliness' => 'decimal:2',
+            'average' => 'decimal:2',
         ];
     }
 

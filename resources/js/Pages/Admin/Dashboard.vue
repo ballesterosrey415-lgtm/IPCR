@@ -51,6 +51,10 @@ defineProps({
         type: Object,
         default: () => ({}),
     },
+    opcrDate: {
+        type: String,
+        default: '',
+    },
     formWeightSummary: {
         type: Object,
         default: () => ({}),
@@ -460,6 +464,7 @@ function destroyUser(id) {
                     <AdminIpcrFormsPanel
                         :templates="formTemplates"
                         :period="formPeriod"
+                        :opcr-date="opcrDate"
                         :weight-summary="formWeightSummary"
                     />
                 </div>

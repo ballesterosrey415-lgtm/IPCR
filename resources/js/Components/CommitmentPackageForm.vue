@@ -4,6 +4,8 @@ import InputError from '@/Components/InputError.vue';
 import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
 import TextInput from '@/Components/TextInput.vue';
+import { formatOpcrPeriod } from '@/utils/ipcrFormEntries';
+import { downloadOpcrCsvTemplate, parseOpcrCsv } from '@/utils/opcrCsv';
 import { computed, ref } from 'vue';
 
 const entries = defineModel('entries', { type: Array, required: true });
@@ -29,6 +31,30 @@ const props = defineProps({
     showEvidence: {
         type: Boolean,
         default: false,
+    },
+    layout: {
+        type: String,
+        default: 'ipcr',
+    },
+    opcrYear: {
+        type: [Number, String],
+        default: null,
+    },
+    opcrQuarters: {
+        type: Array,
+        default: () => [1, 2],
+    },
+    directorSignatureUrl: {
+        type: String,
+        default: null,
+    },
+    chairpersonSignatureUrl: {
+        type: String,
+        default: null,
+    },
+    opcrDate: {
+        type: String,
+        default: '',
     },
     submitLabel: {
         type: String,
@@ -67,8 +93,70 @@ const sections = computed(() => [
     { type: 'strategic', label: 'Strategic Functions', list: strategicEntries.value, tone: 'amber' },
 ]);
 
+const orderedEntries = computed(() =>
+    entries.value.map((entry, idx) => ({ entry, idx })),
+);
+
+const opcrPeriod = computed(() => formatOpcrPeriod(props.opcrYear, props.opcrQuarters));
+
 const dragFrom = ref(null);
 const dragOver = ref(null);
+const csvError = ref('');
+const csvStatus = ref('');
+
+async function importOpcrCsv(event) {
+    const input = event.target;
+    const file = input.files?.[0];
+    input.value = '';
+    csvError.value = '';
+    csvStatus.value = '';
+
+    if (!file) {
+        return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+        csvError.value = 'The CSV file must be 10 MB or smaller.';
+        return;
+    }
+
+    try {
+        const importedEntries = parseOpcrCsv(await file.text());
+        entries.value = importedEntries;
+        const rowCount = importedEntries.reduce((count, entry) => count + entry.items.length, 0);
+        csvStatus.value = `${rowCount} CSV row(s) loaded. Review the form and click ${props.submitLabel} to save. Current rows will be replaced when saved.`;
+    } catch (error) {
+        csvError.value = error instanceof Error
+            ? error.message
+            : 'Could not read the CSV. Check the file and try again.';
+    }
+}
+
+function newItemRow() {
+    const item = {
+        _uid: Date.now() + Math.random(),
+        id: null,
+        description: '',
+        weight: null,
+        annual_office_target: '',
+        individual_annual_targets: '',
+    };
+
+    if (props.layout === 'opcr') {
+        Object.assign(item, {
+            allotted_budget: '',
+            divisions_accountable: '',
+            actual_accomplishments: '',
+            rating_quality: '',
+            rating_efficiency: '',
+            rating_timeliness: '',
+            average: '',
+            remarks: '',
+        });
+    }
+
+    return item;
+}
 
 function sectionCap(type) {
     return type === 'core'
@@ -90,17 +178,17 @@ function sectionRemaining(type) {
     return Math.max(0, Math.round((sectionCap(type) - sectionWeightTotal(type)) * 100) / 100);
 }
 
+function functionIndexes(type) {
+    return entries.value
+        .map((entry, idx) => ({ entry, idx }))
+        .filter((row) => row.entry.function_type === type)
+        .map((row) => row.idx);
+}
+
 function addItemRow(entryIdx) {
     const entry = entries.value[entryIdx];
     if (!entry) return;
-    entry.items.push({
-        _uid: Date.now() + Math.random(),
-        id: null,
-        description: '',
-        weight: null,
-        annual_office_target: '',
-        individual_annual_targets: '',
-    });
+    entry.items.push(newItemRow());
 }
 
 function removeItemRow(entryIdx, itemIdx) {
@@ -117,14 +205,7 @@ function addFunctionEntry(type) {
         function_type: type,
         title: '',
         _uid: `e-${type}-${Date.now()}-${Math.random()}`,
-        items: [{
-            _uid: Date.now() + Math.random(),
-            id: null,
-            description: '',
-            weight: null,
-            annual_office_target: '',
-            individual_annual_targets: '',
-        }],
+        items: [newItemRow()],
     });
 }
 
@@ -217,7 +298,374 @@ function isDropTarget(entryIdx, itemIdx) {
             {{ intro }}
         </p>
 
-        <div class="overflow-x-auto rounded-lg border border-slate-300">
+        <div v-if="layout === 'opcr'" class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-800" for="opcr-csv-upload">
+                        Fill this form from CSV
+                    </label>
+                    <p class="mt-1 text-xs text-slate-500">
+                        Use the same column labels as the OPCR. Include one row per indicator; repeat the function and output for additional indicators.
+                    </p>
+                    <input
+                        id="opcr-csv-upload"
+                        type="file"
+                        accept=".csv,text/csv"
+                        class="mt-2 block w-full text-sm text-slate-600"
+                        @change="importOpcrCsv"
+                    />
+                </div>
+                <button
+                    type="button"
+                    class="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
+                    @click="downloadOpcrCsvTemplate"
+                >
+                    Download CSV template
+                </button>
+            </div>
+            <p v-if="csvError" class="mt-2 text-sm text-red-600" role="alert">{{ csvError }}</p>
+            <p v-if="csvStatus" class="mt-2 text-sm text-emerald-700" role="status">{{ csvStatus }}</p>
+        </div>
+
+        <div v-if="layout === 'opcr'" class="opcr-editor space-y-4 border border-slate-300 bg-white p-3 sm:p-5">
+            <div class="border-b border-black pb-4 text-slate-900">
+                <p class="text-right text-xs font-bold">
+                    FORM 3. OFFICE PERFORMANCE COMMITMENT AND REVIEW (OPCR)
+                </p>
+                <p class="mt-4 text-xs leading-relaxed">
+                    I, EDNA IMELDA F. LEGAZPI, Director IV of CHEDRO MIMAROPA, commit to deliver and agree to be rated on the attainment
+                    of the following targets in accordance with the indicated measures for the period of
+                    <strong>{{ opcrPeriod }}</strong>.
+                </p>
+                <div class="mt-4 grid grid-cols-1 gap-4 text-center text-[10px] sm:grid-cols-3">
+                    <div>
+                        <div class="flex h-12 items-end justify-center">
+                            <img
+                                v-if="directorSignatureUrl"
+                                :src="directorSignatureUrl"
+                                alt="EDNA IMELDA F. LEGAZPI e-signature"
+                                class="max-h-10 max-w-full object-contain"
+                            />
+                        </div>
+                        <div class="border-t border-black pt-1.5">
+                            EDNA IMELDA F. LEGAZPI<br />Director IV<br />Date: {{ opcrDate }}
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex h-12 items-end justify-center">
+                            <img
+                                v-if="chairpersonSignatureUrl"
+                                :src="chairpersonSignatureUrl"
+                                alt="SHIRLEY C. AGRUPIS, Ph.D. e-signature"
+                                class="max-h-10 max-w-full object-contain"
+                            />
+                        </div>
+                        <div class="border-t border-black pt-1.5">
+                            Approved by:<br /><strong>SHIRLEY C. AGRUPIS, Ph.D.</strong><br />Chairperson
+                        </div>
+                    </div>
+                    <div class="border-t border-black pt-1.5">
+                        Date Approved: {{ opcrDate }}<br />
+                        Rating Scale: 5 Outstanding · 4 Very Satisfactory · 3 Satisfactory · 2 Unsatisfactory · 1 Poor
+                    </div>
+                </div>
+            </div>
+
+            <p class="text-xs text-slate-600">
+                Edit cells directly. Add or remove output rows as needed; the application’s existing IPCR weight and target fields remain under each indicator’s settings.
+            </p>
+
+            <div class="overflow-x-auto border border-black">
+                <table class="min-w-[1850px] w-full table-fixed border-collapse text-[10px] leading-tight">
+                    <colgroup>
+                        <col style="width: 14%" />
+                        <col style="width: 20%" />
+                        <col style="width: 8%" />
+                        <col style="width: 11%" />
+                        <col style="width: 23%" />
+                        <col style="width: 4%" />
+                        <col style="width: 4%" />
+                        <col style="width: 4%" />
+                        <col style="width: 6%" />
+                        <col style="width: 6%" />
+                    </colgroup>
+                    <thead class="bg-slate-100 text-center font-bold uppercase text-slate-900">
+                        <tr>
+                            <th class="border border-black px-2 py-2" rowspan="2">Major Final Outputs</th>
+                            <th class="border border-black px-2 py-2" rowspan="2">
+                                Success Indicators
+                                <span class="block font-normal">(Targets / Measures)</span>
+                            </th>
+                            <th class="border border-black px-2 py-2" rowspan="2">Allotted Budget</th>
+                            <th class="border border-black px-2 py-2" rowspan="2">Divisions Accountable</th>
+                            <th class="border border-black px-2 py-2" rowspan="2">Actual Accomplishments</th>
+                            <th class="border border-black px-2 py-2" colspan="3">Rating</th>
+                            <th class="border border-black px-2 py-2" rowspan="2">Average</th>
+                            <th class="border border-black px-2 py-2" rowspan="2">Remarks</th>
+                        </tr>
+                        <tr>
+                            <th class="border border-black px-1 py-1">Quality</th>
+                            <th class="border border-black px-1 py-1">Efficiency</th>
+                            <th class="border border-black px-1 py-1">Timeliness</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template v-for="({ entry, idx: eIdx }) in orderedEntries" :key="entry._uid || `opcr-${eIdx}`">
+                            <template v-for="(item, iIdx) in entry.items" :key="item._uid ?? item.id ?? iIdx">
+                                <tr
+                                    class="align-top"
+                                    :class="[
+                                        entry.enabled ? '' : 'opacity-50',
+                                        isDropTarget(eIdx, iIdx) ? 'bg-sky-50 ring-2 ring-inset ring-sky-300' : '',
+                                    ]"
+                                    @dragover="onItemDragOver($event, eIdx, iIdx)"
+                                    @drop="onItemDrop($event, eIdx, iIdx)"
+                                    @dragend="onItemDragEnd"
+                                >
+                                    <td
+                                        v-if="iIdx === 0"
+                                        :rowspan="entry.items.length"
+                                        class="border border-black p-1.5"
+                                    >
+                                        <textarea
+                                            v-model="entry.title"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] font-semibold focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Major final output"
+                                        />
+                                        <div class="mt-1 flex items-center justify-between gap-1">
+                                            <label class="inline-flex items-center gap-1 text-[9px]">
+                                                <input
+                                                    v-model="entry.enabled"
+                                                    type="checkbox"
+                                                    class="rounded border-slate-300 text-blue-600"
+                                                />
+                                                Include
+                                            </label>
+                                        </div>
+                                        <div class="mt-2 flex flex-wrap gap-1">
+                                            <button
+                                                v-if="functionIndexes(entry.function_type).length > 1"
+                                                type="button"
+                                                class="rounded border border-rose-200 px-1.5 py-0.5 text-[9px] text-rose-700"
+                                                @click="removeFunctionEntry(eIdx)"
+                                            >
+                                                Remove output
+                                            </button>
+                                            <button
+                                                v-if="functionIndexes(entry.function_type).length > 1"
+                                                type="button"
+                                                class="rounded border border-slate-300 px-1.5 py-0.5 text-[9px] text-slate-600"
+                                                :disabled="functionIndexes(entry.function_type)[0] === eIdx"
+                                                @click="moveFunction(eIdx, -1)"
+                                            >
+                                                ↑
+                                            </button>
+                                            <button
+                                                v-if="functionIndexes(entry.function_type).length > 1"
+                                                type="button"
+                                                class="rounded border border-slate-300 px-1.5 py-0.5 text-[9px] text-slate-600"
+                                                :disabled="functionIndexes(entry.function_type).slice(-1)[0] === eIdx"
+                                                @click="moveFunction(eIdx, 1)"
+                                            >
+                                                ↓
+                                            </button>
+                                        </div>
+                                    </td>
+                                    <td class="border border-black p-1.5">
+                                        <textarea
+                                            v-model="item.description"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Success indicator / target / measure"
+                                        />
+                                        <div class="mt-1 flex flex-wrap items-center gap-1">
+                                            <button
+                                                type="button"
+                                                class="rounded border border-blue-300 px-1.5 py-0.5 text-[9px] font-semibold text-blue-700"
+                                                @click="addItemRow(eIdx)"
+                                            >
+                                                + Row
+                                            </button>
+                                            <button
+                                                v-if="entry.items.length > 1"
+                                                type="button"
+                                                class="rounded border border-rose-200 px-1.5 py-0.5 text-[9px] text-rose-700"
+                                                @click="removeItemRow(eIdx, iIdx)"
+                                            >
+                                                −
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="cursor-grab rounded border border-slate-300 px-1.5 py-0.5 text-[9px] text-slate-600"
+                                                title="Drag to reorder"
+                                                draggable="true"
+                                                @dragstart="onItemDragStart($event, eIdx, iIdx)"
+                                            >
+                                                Move
+                                            </button>
+                                        </div>
+                                        <details class="mt-2 border-t border-slate-200 pt-1.5">
+                                            <summary class="cursor-pointer text-[9px] font-semibold text-slate-600">
+                                                IPCR application fields
+                                            </summary>
+                                            <div class="mt-2 grid gap-2">
+                                                <label class="text-[9px] text-slate-600">
+                                                    Weight (%)
+                                                    <TextInput
+                                                        v-model="item.weight"
+                                                        type="number"
+                                                        step="0.01"
+                                                        min="0"
+                                                        max="100"
+                                                        class="mt-0.5 block w-full text-[10px]"
+                                                    />
+                                                </label>
+                                                <label class="text-[9px] text-slate-600">
+                                                    Annual office target
+                                                    <TextInput v-model="item.annual_office_target" type="text" class="mt-0.5 block w-full text-[10px]" />
+                                                </label>
+                                                <label class="text-[9px] text-slate-600">
+                                                    Individual annual targets
+                                                    <TextInput v-model="item.individual_annual_targets" type="text" class="mt-0.5 block w-full text-[10px]" />
+                                                </label>
+                                            </div>
+                                        </details>
+                                    </td>
+                                    <td class="border border-black p-1.5">
+                                        <textarea
+                                            v-model="item.allotted_budget"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] text-center focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Budget"
+                                        />
+                                    </td>
+                                    <td class="border border-black p-1.5">
+                                        <textarea
+                                            v-model="item.divisions_accountable"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Division / unit"
+                                        />
+                                    </td>
+                                    <td class="border border-black p-1.5">
+                                        <textarea
+                                            v-model="item.actual_accomplishments"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Actual accomplishments"
+                                        />
+                                    </td>
+                                    <td v-for="rating in ['quality', 'efficiency', 'timeliness']" :key="rating" class="border border-black p-1">
+                                        <TextInput
+                                            v-model="item[`rating_${rating}`]"
+                                            type="number"
+                                            min="0"
+                                            max="5"
+                                            step="0.01"
+                                            :aria-label="rating"
+                                            class="block w-full border-0 bg-transparent px-0 text-center text-[10px] focus:ring-1 focus:ring-blue-500"
+                                        />
+                                    </td>
+                                    <td class="border border-black p-1">
+                                        <TextInput
+                                            v-model="item.average"
+                                            type="number"
+                                            min="0"
+                                            max="5"
+                                            step="0.01"
+                                            aria-label="Average rating"
+                                            class="block w-full border-0 bg-transparent px-0 text-center text-[10px] focus:ring-1 focus:ring-blue-500"
+                                        />
+                                    </td>
+                                    <td class="border border-black p-1.5">
+                                        <textarea
+                                            v-model="item.remarks"
+                                            rows="4"
+                                            class="w-full resize-y border-0 bg-transparent p-1 text-[10px] focus:ring-1 focus:ring-blue-500"
+                                            placeholder="Remarks"
+                                        />
+                                    </td>
+                                </tr>
+                            </template>
+                        </template>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+                <button
+                    type="button"
+                    class="rounded border border-slate-400 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                    @click="addFunctionEntry('core')"
+                >
+                    + Add Major Final Output
+                </button>
+                <button
+                    type="button"
+                    class="rounded border border-slate-400 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+                    @click="addFunctionEntry('strategic')"
+                >
+                    + Add Strategic Output
+                </button>
+                <span class="self-center text-[10px] text-slate-500">
+                    IPCR allocation: Core {{ sectionWeightTotal('core') }}% / {{ sectionCap('core') }}%;
+                    Strategic {{ sectionWeightTotal('strategic') }}% / {{ sectionCap('strategic') }}%
+                </span>
+            </div>
+
+            <div class="grid gap-4 border-t border-black pt-4 text-[10px] text-slate-900 lg:grid-cols-2">
+                <div>
+                    <h4 class="mb-1 text-center font-bold">Interpretation of Overall Rating</h4>
+                    <table class="w-full border-collapse text-center">
+                        <thead>
+                            <tr>
+                                <th class="border border-black p-1">Range</th>
+                                <th class="border border-black p-1">Final Numerical Rating</th>
+                                <th class="border border-black p-1">Adjectival Rating</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="rating in [['5.0', '5', 'Outstanding'], ['4.0 - 4.9', '4', 'Very Satisfactory'], ['3.0 - 3.9', '3', 'Satisfactory'], ['2.0 - 2.9', '2', 'Unsatisfactory'], ['1.0 - 1.9', '1', 'Poor']]" :key="rating[0]">
+                                <td class="border border-black p-1">{{ rating[0] }}</td>
+                                <td class="border border-black p-1">{{ rating[1] }}</td>
+                                <td class="border border-black p-1">{{ rating[2] }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div>
+                    <h4 class="mb-1 text-center font-bold">Rating by Category</h4>
+                    <table class="w-full border-collapse text-center">
+                        <thead>
+                            <tr>
+                                <th class="border border-black p-1">Category</th>
+                                <th class="border border-black p-1">Quality</th>
+                                <th class="border border-black p-1">Efficiency</th>
+                                <th class="border border-black p-1">Timeliness</th>
+                                <th class="border border-black p-1">Average</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="category in ['Strategic Priority', 'Core Function', 'Support Function']" :key="category">
+                                <td class="border border-black p-1 text-left">{{ category }}</td>
+                                <td v-for="n in 4" :key="n" class="h-6 border border-black p-1"></td>
+                            </tr>
+                            <tr>
+                                <td colspan="4" class="border border-black p-1 text-right font-bold">Final Average Rating</td>
+                                <td class="h-6 border border-black p-1"></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="grid gap-6 border-t border-black pt-4 text-[10px] sm:grid-cols-2">
+                <div class="text-center">Assessed by: ____________________________<br /><br />Date: ____________</div>
+                <div class="text-center">Final Rating by: ____________________________<br /><br />Date: ____________</div>
+            </div>
+        </div>
+
+        <div v-else class="overflow-x-auto rounded-lg border border-slate-300">
             <p class="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500 sm:hidden">
                 Swipe sideways to edit all columns
             </p>

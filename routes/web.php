@@ -108,6 +108,9 @@ Route::middleware(['auth', 'verified', 'active'])->group(function () {
         Route::post('forms', [FormTemplateController::class, 'store'])->name('forms.store');
         Route::get('forms/{form}', [FormTemplateController::class, 'show'])->name('forms.show');
         Route::get('forms/{form}/edit', [FormTemplateController::class, 'edit'])->name('forms.edit');
+        Route::get('forms/{form}/signatures/{signer}', [FormTemplateController::class, 'signature'])
+            ->where('signer', 'director|chairperson')
+            ->name('forms.signature');
         Route::patch('forms/{form}', [FormTemplateController::class, 'update'])->name('forms.update');
         Route::delete('forms/{form}', [FormTemplateController::class, 'destroy'])->name('forms.destroy');
         Route::get('reports/ratings', [ReportController::class, 'ratings'])->name('reports.ratings');

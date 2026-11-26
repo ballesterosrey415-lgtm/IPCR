@@ -1,6 +1,7 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
 import CommitmentPackageForm from '@/Components/CommitmentPackageForm.vue';
+import InputError from '@/Components/InputError.vue';
 import InputLabel from '@/Components/InputLabel.vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { flattenFormEntries, itemsToFormEntries } from '@/utils/ipcrFormEntries';
@@ -13,7 +14,9 @@ const props = defineProps({
 const form = useForm({
     title: props.template.title ?? '',
     evaluation_year: props.template.evaluation_year,
-    included_quarters: (props.template.included_quarters || [3, 4]).map((q) => Number(q)),
+    included_quarters: (props.template.included_quarters || [1, 2]).map((q) => Number(q)),
+    director_signature: null,
+    chairperson_signature: null,
     entries: itemsToFormEntries(props.template.items),
 });
 
@@ -26,6 +29,8 @@ function save() {
         title: data.title,
         evaluation_year: data.evaluation_year,
         included_quarters: (data.included_quarters || []).map((q) => Number(q)),
+        director_signature: data.director_signature,
+        chairperson_signature: data.chairperson_signature,
         entries: flattenedEntries(),
     })).patch(route('admin.forms.update', props.template.id), {
         preserveScroll: true,
@@ -76,8 +81,8 @@ function save() {
                         </div>
                     </div>
                     <div class="mt-4">
-                        <InputLabel value="Include in accomplishments" />
-                        <p class="mt-1 text-xs text-slate-500">Checked quarters show as Target/Actual columns, plus Total.</p>
+                        <InputLabel value="Rating period" />
+                        <p class="mt-1 text-xs text-slate-500">The selected quarters determine the period displayed on the OPCR.</p>
                         <div class="mt-2 flex flex-wrap gap-4">
                             <label v-for="q in [1, 2, 3, 4]" :key="q" class="inline-flex items-center gap-2 text-sm text-slate-800">
                                 <input
@@ -90,6 +95,40 @@ function save() {
                             </label>
                         </div>
                     </div>
+                    <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                        <div>
+                            <InputLabel value="EDNA IMELDA F. LEGAZPI e-signature" />
+                            <img
+                                v-if="template.directorSignatureUrl"
+                                :src="template.directorSignatureUrl"
+                                alt="Current EDNA IMELDA F. LEGAZPI e-signature"
+                                class="my-2 h-12 max-w-full object-contain"
+                            />
+                            <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                class="mt-1 block w-full text-sm text-slate-600"
+                                @change="form.director_signature = $event.target.files?.[0] ?? null"
+                            />
+                            <InputError class="mt-1" :message="form.errors.director_signature" />
+                        </div>
+                        <div>
+                            <InputLabel value="SHIRLEY C. AGRUPIS, Ph.D. e-signature" />
+                            <img
+                                v-if="template.chairpersonSignatureUrl"
+                                :src="template.chairpersonSignatureUrl"
+                                alt="Current SHIRLEY C. AGRUPIS, Ph.D. e-signature"
+                                class="my-2 h-12 max-w-full object-contain"
+                            />
+                            <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                class="mt-1 block w-full text-sm text-slate-600"
+                                @change="form.chairperson_signature = $event.target.files?.[0] ?? null"
+                            />
+                            <InputError class="mt-1" :message="form.errors.chairperson_signature" />
+                        </div>
+                    </div>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -98,7 +137,13 @@ function save() {
                         :weight-summary="weightSummary"
                         :errors="form.errors"
                         :processing="form.processing"
-                        intro="Employees cannot change these columns. They fill accomplishments; rating, average, and remarks (weight × average) compute automatically."
+                        layout="opcr"
+                        :opcr-year="form.evaluation_year"
+                        :opcr-quarters="form.included_quarters"
+                        :director-signature-url="template.directorSignatureUrl"
+                        :chairperson-signature-url="template.chairpersonSignatureUrl"
+                        :opcr-date="template.opcrDate"
+                        intro=""
                         submit-label="Save"
                         @submit="save"
                         @cancel="router.visit(route('admin.forms.show', template.id))"
