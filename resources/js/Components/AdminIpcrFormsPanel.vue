@@ -62,6 +62,8 @@ const form = useForm({
     title: '',
     evaluation_year: props.period.year,
     included_quarters: [1, 2],
+    director_name: '',
+    chairperson_name: '',
     director_signature: null,
     chairperson_signature: null,
     entries: [newEntry('core'), newEntry('strategic')],
@@ -84,6 +86,8 @@ function save() {
         title: data.title,
         evaluation_year: data.evaluation_year,
         included_quarters: (data.included_quarters || []).map((q) => Number(q)),
+        director_name: data.director_name,
+        chairperson_name: data.chairperson_name,
         director_signature: data.director_signature,
         chairperson_signature: data.chairperson_signature,
         entries: flattenedEntries(),
@@ -161,7 +165,19 @@ function destroyForm(id) {
 
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
-                    <InputLabel value="EDNA IMELDA F. LEGAZPI e-signature" />
+                    <InputLabel value="Director name" />
+                    <input
+                        v-model="form.director_name"
+                        type="text"
+                        maxlength="255"
+                        autocomplete="name"
+                        class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500"
+                    />
+                    <InputError class="mt-1" :message="form.errors.director_name" />
+                    <InputLabel
+                        class="mt-3"
+                        :value="form.director_name ? `${form.director_name} e-signature` : 'Director e-signature'"
+                    />
                     <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
@@ -171,7 +187,19 @@ function destroyForm(id) {
                     <InputError class="mt-1" :message="form.errors.director_signature" />
                 </div>
                 <div>
-                    <InputLabel value="SHIRLEY C. AGRUPIS, Ph.D. e-signature" />
+                    <InputLabel value="Chairperson name" />
+                    <input
+                        v-model="form.chairperson_name"
+                        type="text"
+                        maxlength="255"
+                        autocomplete="name"
+                        class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-amber-500 focus:ring-amber-500"
+                    />
+                    <InputError class="mt-1" :message="form.errors.chairperson_name" />
+                    <InputLabel
+                        class="mt-3"
+                        :value="form.chairperson_name ? `${form.chairperson_name} e-signature` : 'Chairperson e-signature'"
+                    />
                     <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
@@ -190,6 +218,8 @@ function destroyForm(id) {
                 layout="opcr"
                 :opcr-year="form.evaluation_year"
                 :opcr-quarters="form.included_quarters"
+                v-model:director-name="form.director_name"
+                v-model:chairperson-name="form.chairperson_name"
                 :opcr-date="opcrDate"
                 intro=""
                 submit-label="Create"

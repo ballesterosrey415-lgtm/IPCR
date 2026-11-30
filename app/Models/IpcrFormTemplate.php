@@ -20,7 +20,9 @@ class IpcrFormTemplate extends Model
         'status',
         'assigned_at',
         'included_quarters',
+        'director_name',
         'director_signature_path',
+        'chairperson_name',
         'chairperson_signature_path',
         'approval_date',
     ];

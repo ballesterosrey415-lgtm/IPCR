@@ -14,6 +14,8 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Tests\TestCase;
 
 class FormTemplateWorkflowTest extends TestCase
@@ -36,6 +38,8 @@ class FormTemplateWorkflowTest extends TestCase
             'title' => 'Team IPCR',
             'evaluation_year' => $year,
             'included_quarters' => [3, 4],
+            'director_name' => 'Mara Santos',
+            'chairperson_name' => 'Liza Reyes',
             'entries' => $this->spmsEntries(),
         ]);
 
@@ -46,6 +50,8 @@ class FormTemplateWorkflowTest extends TestCase
         $this->assertSame(FormTemplateStatus::Draft, $template->status);
         $this->assertEquals([3, 4], array_map('intval', $template->included_quarters));
         $this->assertSame('Q3, Q4 '.$year, $template->period_label);
+        $this->assertSame('Mara Santos', $template->director_name);
+        $this->assertSame('Liza Reyes', $template->chairperson_name);
         $this->assertSame(2, $template->items()->count());
         $this->assertDatabaseCount('commitments', 0);
 
@@ -189,6 +195,51 @@ class FormTemplateWorkflowTest extends TestCase
         $this->assertEquals(4.0, (float) $core->rating_average);
         $this->assertEquals(2.4, (float) $core->rating_weighted);
         $this->assertSame('2.40', $core->remarks);
+    }
+
+    public function test_admin_can_import_excel_rows_for_an_opcr_form(): void
+    {
+        $admin = User::factory()->create(['role' => UserRole::Administrator]);
+        $spreadsheet = new Spreadsheet();
+        $spreadsheet->getActiveSheet()->fromArray([
+            [
+                'Function Type',
+                'Major Final Outputs',
+                'Success Indicators (Targets / Measures)',
+                'Weight (%)',
+            ],
+            ['Core', 'Program A', 'Indicator A', 60],
+            ['Strategic', 'Program B', 'Indicator B', 40],
+        ], null, 'A1');
+
+        $path = tempnam(sys_get_temp_dir(), 'opcr-import-');
+        if ($path === false) {
+            $this->fail('Unable to create a temporary Excel file.');
+        }
+
+        try {
+            (new Xlsx($spreadsheet))->save($path);
+            $upload = new UploadedFile(
+                $path,
+                'opcr-import.xlsx',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                null,
+                true,
+            );
+
+            $this->actingAs($admin)
+                ->postJson(route('admin.forms.import-excel'), ['file' => $upload])
+                ->assertOk()
+                ->assertJsonPath('rows.0.0', 'Function Type')
+                ->assertJsonPath('rows.1.0', 'Core')
+                ->assertJsonPath('rows.1.3', 60)
+                ->assertJsonPath('rows.2.0', 'Strategic');
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
     }
 
     public function test_legacy_commitment_store_cannot_create_form_structure(): void

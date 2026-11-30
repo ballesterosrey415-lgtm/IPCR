@@ -94,7 +94,7 @@ function parseRows(text) {
     return rows;
 }
 
-function numericValue(value, label, rowNumber, maximum = null) {
+function numericValue(value, label, rowNumber, maximum = null, source = 'CSV') {
     const text = value.trim().replace(/,/g, '').replace(/%$/, '');
     if (!text) {
         return null;
@@ -103,28 +103,27 @@ function numericValue(value, label, rowNumber, maximum = null) {
     const number = Number(text);
     if (!Number.isFinite(number) || number < 0 || (maximum !== null && number > maximum)) {
         const range = maximum === null ? 'a non-negative number' : `a number from 0 to ${maximum}`;
-        throw new Error(`CSV row ${rowNumber}: "${label}" must be ${range}.`);
+        throw new Error(`${source} row ${rowNumber}: "${label}" must be ${range}.`);
     }
 
     return number;
 }
 
-function functionType(value, rowNumber) {
-    const type = value.trim().toLowerCase();
-    if (['core', 'core function', 'core functions'].includes(type)) {
+function functionType(value, rowNumber, source = 'CSV') {
+    const type = value.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (/^core(?:\s+functions?)?(?:\s*\([^)]*\))?$/.test(type)) {
         return 'core';
     }
-    if (['strategic', 'strategic function', 'strategic functions'].includes(type)) {
+    if (/^strategic(?:\s+functions?)?(?:\s*\([^)]*\))?$/.test(type)) {
         return 'strategic';
     }
 
-    throw new Error(`CSV row ${rowNumber}: Function Type must be Core or Strategic.`);
+    throw new Error(`${source} row ${rowNumber}: Function Type must be Core or Strategic.`);
 }
 
-export function parseOpcrCsv(text) {
-    const rows = parseRows(text.replace(/^\uFEFF/, ''));
+function parseOpcrRows(rows, source) {
     if (rows.length < 2) {
-        throw new Error('The CSV needs a header row and at least one data row.');
+        throw new Error(`The ${source} needs a header row and at least one data row.`);
     }
 
     const headers = rows[0].map((header) => header.trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
@@ -135,21 +134,36 @@ export function parseOpcrCsv(text) {
             return;
         }
         if (columns.has(field)) {
-            throw new Error(`The CSV has more than one column for "${field.replace(/_/g, ' ')}".`);
+            throw new Error(`The ${source} has more than one column for "${field.replace(/_/g, ' ')}".`);
         }
         columns.set(field, index);
     });
 
-    for (const required of ['function_type', 'title', 'description']) {
+    const columnLabels = {
+        function_type: 'Function Type',
+        title: 'Major Final Outputs',
+        description: 'Success Indicators',
+    };
+    const missingColumns = Object.entries(columnLabels)
+        .filter(([field]) => !columns.has(field))
+        .map(([, label]) => label);
+    const requiredFields = source === 'Excel'
+        ? []
+        : ['function_type', 'title', 'description'];
+    for (const required of requiredFields) {
         if (!columns.has(required)) {
-            throw new Error(`The CSV is missing the "${required.replace(/_/g, ' ')}" column.`);
+            throw new Error(`The ${source} is missing the "${required.replace(/_/g, ' ')}" column.`);
         }
+    }
+    if (source === 'Excel' && columns.size === 0) {
+        throw new Error('The Excel file has no recognized OPCR columns to import.');
     }
 
     const entries = [];
     let previousType = null;
     let previousTitle = '';
     let currentEntry = null;
+    let incompleteRows = 0;
 
     rows.slice(1).forEach((cells, index) => {
         const rowNumber = index + 2;
@@ -158,28 +172,42 @@ export function parseOpcrCsv(text) {
             return column === undefined ? '' : (cells[column] ?? '').trim();
         };
         const rawType = value('function_type');
-        const type = rawType ? functionType(rawType, rowNumber) : previousType;
-        if (!type) {
-            throw new Error(`CSV row ${rowNumber}: Function Type is required.`);
-        }
-
-        const title = value('title') || (type === previousType ? previousTitle : '');
-        if (!title) {
-            throw new Error(`CSV row ${rowNumber}: Major Final Outputs is required.`);
-        }
-
+        const title = value('title');
         const description = value('description');
-        if (!description) {
-            throw new Error(`CSV row ${rowNumber}: Success Indicators is required.`);
+        const sectionLabel = cells.find((cell) => /^(?:core|strategic)(?:\s+functions?)?(?:\s*\([^)]*\))?$/i.test(cell.trim()));
+        if (source === 'Excel' && !title && !description && sectionLabel) {
+            previousType = functionType(sectionLabel, rowNumber, source);
+            previousTitle = '';
+            currentEntry = null;
+            return;
         }
 
-        if (!currentEntry || currentEntry.function_type !== type || currentEntry.title !== title) {
+        const type = rawType
+            ? functionType(rawType, rowNumber, source)
+            : previousType || (source === 'Excel' ? 'core' : null);
+        if (!type) {
+            throw new Error(`${source} row ${rowNumber}: Function Type is required.`);
+        }
+
+        const resolvedTitle = title || (type === previousType ? previousTitle : '');
+        if (!resolvedTitle && source !== 'Excel') {
+            throw new Error(`${source} row ${rowNumber}: Major Final Outputs is required.`);
+        }
+
+        if (!description && source !== 'Excel') {
+            throw new Error(`${source} row ${rowNumber}: Success Indicators is required.`);
+        }
+        if (source === 'Excel' && (!resolvedTitle || !description)) {
+            incompleteRows += 1;
+        }
+
+        if (!currentEntry || currentEntry.function_type !== type || currentEntry.title !== resolvedTitle) {
             currentEntry = {
                 enabled: true,
                 function_type: type,
-                title,
+                title: resolvedTitle,
                 function_group: null,
-                _uid: `csv-${rowNumber}`,
+                _uid: `${source.toLowerCase()}-${rowNumber}`,
                 items: [],
             };
             entries.push(currentEntry);
@@ -187,26 +215,42 @@ export function parseOpcrCsv(text) {
 
         currentEntry.items.push({
             id: null,
-            _uid: `csv-item-${rowNumber}`,
+            _uid: `${source.toLowerCase()}-item-${rowNumber}`,
             description,
-            weight: numericValue(value('weight'), 'Weight (%)', rowNumber, 100),
+            weight: numericValue(value('weight'), 'Weight (%)', rowNumber, 100, source),
             annual_office_target: value('annual_office_target'),
             individual_annual_targets: value('individual_annual_targets'),
             allotted_budget: value('allotted_budget'),
             divisions_accountable: value('divisions_accountable'),
             actual_accomplishments: value('actual_accomplishments'),
-            rating_quality: numericValue(value('rating_quality'), 'Quality', rowNumber, 5),
-            rating_efficiency: numericValue(value('rating_efficiency'), 'Efficiency', rowNumber, 5),
-            rating_timeliness: numericValue(value('rating_timeliness'), 'Timeliness', rowNumber, 5),
-            average: numericValue(value('average'), 'Average', rowNumber, 5),
+            rating_quality: numericValue(value('rating_quality'), 'Quality', rowNumber, 5, source),
+            rating_efficiency: numericValue(value('rating_efficiency'), 'Efficiency', rowNumber, 5, source),
+            rating_timeliness: numericValue(value('rating_timeliness'), 'Timeliness', rowNumber, 5, source),
+            average: numericValue(value('average'), 'Average', rowNumber, 5, source),
             remarks: value('remarks'),
         });
 
         previousType = type;
-        previousTitle = title;
+        previousTitle = resolvedTitle;
     });
 
-    return entries;
+    return { entries, missingColumns, incompleteRows };
+}
+
+export function parseOpcrCsv(text) {
+    return parseOpcrRows(parseRows(text.replace(/^\uFEFF/, '')), 'CSV').entries;
+}
+
+export function parseOpcrExcelRows(rows) {
+    if (!Array.isArray(rows)) {
+        throw new Error('The Excel worksheet could not be read.');
+    }
+
+    const normalizedRows = rows
+        .filter((row) => Array.isArray(row) && row.some((cell) => String(cell ?? '').trim() !== ''))
+        .map((row) => row.map((cell) => String(cell ?? '').trim()));
+
+    return parseOpcrRows(normalizedRows, 'Excel');
 }
 
 export function downloadOpcrCsvTemplate() {

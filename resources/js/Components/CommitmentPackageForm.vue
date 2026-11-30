@@ -5,7 +5,7 @@ import PrimaryButton from '@/Components/PrimaryButton.vue';
 import SecondaryButton from '@/Components/SecondaryButton.vue';
 import TextInput from '@/Components/TextInput.vue';
 import { formatOpcrPeriod } from '@/utils/ipcrFormEntries';
-import { downloadOpcrCsvTemplate, parseOpcrCsv } from '@/utils/opcrCsv';
+import { downloadOpcrCsvTemplate, parseOpcrCsv, parseOpcrExcelRows } from '@/utils/opcrCsv';
 import { computed, ref } from 'vue';
 
 const entries = defineModel('entries', { type: Array, required: true });
@@ -70,6 +70,16 @@ const props = defineProps({
     },
 });
 
+const directorName = defineModel('directorName', {
+    type: String,
+    default: '',
+});
+
+const chairpersonName = defineModel('chairpersonName', {
+    type: String,
+    default: '',
+});
+
 defineEmits(['submit', 'cancel']);
 
 const errorList = computed(() =>
@@ -101,34 +111,90 @@ const opcrPeriod = computed(() => formatOpcrPeriod(props.opcrYear, props.opcrQua
 
 const dragFrom = ref(null);
 const dragOver = ref(null);
-const csvError = ref('');
-const csvStatus = ref('');
+const importError = ref('');
+const importStatus = ref('');
 
-async function importOpcrCsv(event) {
+async function importOpcrFile(event) {
     const input = event.target;
     const file = input.files?.[0];
     input.value = '';
-    csvError.value = '';
-    csvStatus.value = '';
+    importError.value = '';
+    importStatus.value = '';
 
     if (!file) {
         return;
     }
 
     if (file.size > 10 * 1024 * 1024) {
-        csvError.value = 'The CSV file must be 10 MB or smaller.';
+        importError.value = 'The file must be 10 MB or smaller.';
+        return;
+    }
+
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+    if (!isExcel && !/\.csv$/i.test(file.name)) {
+        importError.value = 'Choose an Excel (.xlsx or .xls) or CSV file.';
         return;
     }
 
     try {
-        const importedEntries = parseOpcrCsv(await file.text());
+        let importedEntries;
+
+        if (isExcel) {
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+            if (!csrfToken) {
+                throw new Error('Could not verify this page. Refresh it and try again.');
+            }
+
+            const body = new FormData();
+            body.append('file', file);
+            const response = await fetch(route('admin.forms.import-excel'), {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body,
+            });
+
+            if (!response.headers.get('content-type')?.includes('application/json')) {
+                throw new Error('The Excel import returned an unexpected response. Refresh the page and try again.');
+            }
+
+            const payload = await response.json();
+            if (!response.ok) {
+                const validationMessage = Object.values(payload.errors || {}).flat()[0];
+                throw new Error(validationMessage || payload.message || 'Could not read the Excel file.');
+            }
+
+            const parsedExcel = parseOpcrExcelRows(payload.rows);
+            importedEntries = parsedExcel.entries;
+            const importNotes = [];
+            if (parsedExcel.missingColumns.includes('Function Type')) {
+                importNotes.push('Function Type is missing; entries use section labels when available and default to Core Functions otherwise.');
+            }
+            const missingDataColumns = parsedExcel.missingColumns.filter((column) => column !== 'Function Type');
+            if (missingDataColumns.length) {
+                importNotes.push(`Missing columns left blank: ${missingDataColumns.join(', ')}.`);
+            }
+            if (parsedExcel.incompleteRows > 0) {
+                importNotes.push(`${parsedExcel.incompleteRows} row(s) have blank output or indicator fields; complete them before saving.`);
+            }
+            if (importNotes.length) {
+                importStatus.value = `${importNotes.join(' ')} `;
+            }
+        } else {
+            importedEntries = parseOpcrCsv(await file.text());
+        }
+
         entries.value = importedEntries;
         const rowCount = importedEntries.reduce((count, entry) => count + entry.items.length, 0);
-        csvStatus.value = `${rowCount} CSV row(s) loaded. Review the form and click ${props.submitLabel} to save. Current rows will be replaced when saved.`;
+        importStatus.value += `${rowCount} ${isExcel ? 'Excel' : 'CSV'} row(s) loaded. Review the form and click ${props.submitLabel} to save. Current rows will be replaced when saved.`;
     } catch (error) {
-        csvError.value = error instanceof Error
+        importError.value = error instanceof Error
             ? error.message
-            : 'Could not read the CSV. Check the file and try again.';
+            : 'Could not read the file. Check it and try again.';
     }
 }
 
@@ -301,18 +367,18 @@ function isDropTarget(entryIdx, itemIdx) {
         <div v-if="layout === 'opcr'" class="rounded-lg border border-slate-200 bg-slate-50 p-3">
             <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
                 <div>
-                    <label class="block text-xs font-semibold text-slate-800" for="opcr-csv-upload">
-                        Fill this form from CSV
+                    <label class="block text-xs font-semibold text-slate-800" for="opcr-file-upload">
+                        Fill this form from Excel or CSV
                     </label>
                     <p class="mt-1 text-xs text-slate-500">
                         Use the same column labels as the OPCR. Include one row per indicator; repeat the function and output for additional indicators.
                     </p>
                     <input
-                        id="opcr-csv-upload"
+                        id="opcr-file-upload"
                         type="file"
-                        accept=".csv,text/csv"
+                        accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                         class="mt-2 block w-full text-sm text-slate-600"
-                        @change="importOpcrCsv"
+                        @change="importOpcrFile"
                     />
                 </div>
                 <button
@@ -323,8 +389,8 @@ function isDropTarget(entryIdx, itemIdx) {
                     Download CSV template
                 </button>
             </div>
-            <p v-if="csvError" class="mt-2 text-sm text-red-600" role="alert">{{ csvError }}</p>
-            <p v-if="csvStatus" class="mt-2 text-sm text-emerald-700" role="status">{{ csvStatus }}</p>
+            <p v-if="importError" class="mt-2 text-sm text-red-600" role="alert">{{ importError }}</p>
+            <p v-if="importStatus" class="mt-2 text-sm text-emerald-700" role="status">{{ importStatus }}</p>
         </div>
 
         <div v-if="layout === 'opcr'" class="opcr-editor space-y-4 border border-slate-300 bg-white p-3 sm:p-5">
@@ -333,7 +399,7 @@ function isDropTarget(entryIdx, itemIdx) {
                     FORM 3. OFFICE PERFORMANCE COMMITMENT AND REVIEW (OPCR)
                 </p>
                 <p class="mt-4 text-xs leading-relaxed">
-                    I, EDNA IMELDA F. LEGAZPI, Director IV of CHEDRO MIMAROPA, commit to deliver and agree to be rated on the attainment
+                    I, {{ directorName }}, Director IV of CHEDRO MIMAROPA, commit to deliver and agree to be rated on the attainment
                     of the following targets in accordance with the indicated measures for the period of
                     <strong>{{ opcrPeriod }}</strong>.
                 </p>
@@ -343,12 +409,12 @@ function isDropTarget(entryIdx, itemIdx) {
                             <img
                                 v-if="directorSignatureUrl"
                                 :src="directorSignatureUrl"
-                                alt="EDNA IMELDA F. LEGAZPI e-signature"
+                                :alt="`${directorName} e-signature`"
                                 class="max-h-10 max-w-full object-contain"
                             />
                         </div>
                         <div class="border-t border-black pt-1.5">
-                            EDNA IMELDA F. LEGAZPI<br />Director IV<br />Date: {{ opcrDate }}
+                            {{ directorName }}<br />Director IV<br />Date: {{ opcrDate }}
                         </div>
                     </div>
                     <div>
@@ -356,12 +422,12 @@ function isDropTarget(entryIdx, itemIdx) {
                             <img
                                 v-if="chairpersonSignatureUrl"
                                 :src="chairpersonSignatureUrl"
-                                alt="SHIRLEY C. AGRUPIS, Ph.D. e-signature"
+                                :alt="`${chairpersonName} e-signature`"
                                 class="max-h-10 max-w-full object-contain"
                             />
                         </div>
                         <div class="border-t border-black pt-1.5">
-                            Approved by:<br /><strong>SHIRLEY C. AGRUPIS, Ph.D.</strong><br />Chairperson
+                            Approved by:<br /><strong>{{ chairpersonName }}</strong><br />Chairperson
                         </div>
                     </div>
                     <div class="border-t border-black pt-1.5">

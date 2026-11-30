@@ -105,6 +105,7 @@ Route::middleware(['auth', 'verified', 'active'])->group(function () {
         Route::delete('users/{user}', [UserAdminController::class, 'destroy'])->name('users.destroy');
         Route::get('forms', [FormTemplateController::class, 'index'])->name('forms.index');
         Route::get('forms/create', [FormTemplateController::class, 'create'])->name('forms.create');
+        Route::post('forms/import-excel', [FormTemplateController::class, 'importExcel'])->name('forms.import-excel');
         Route::post('forms', [FormTemplateController::class, 'store'])->name('forms.store');
         Route::get('forms/{form}', [FormTemplateController::class, 'show'])->name('forms.show');
         Route::get('forms/{form}/edit', [FormTemplateController::class, 'edit'])->name('forms.edit');

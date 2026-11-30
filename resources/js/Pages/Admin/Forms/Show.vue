@@ -76,7 +76,7 @@ function printForm() {
                             FORM 3. OFFICE PERFORMANCE COMMITMENT AND REVIEW (OPCR)
                         </div>
                         <p class="mt-5 text-xs leading-relaxed text-justify">
-                            I, EDNA IMELDA F. LEGAZPI, Director IV of CHEDRO MIMAROPA, commit to deliver and agree to be rated on the attainment of the following targets in accordance with the indicated measures for the period of
+                            I, {{ template.director_name }}, Director IV of CHEDRO MIMAROPA, commit to deliver and agree to be rated on the attainment of the following targets in accordance with the indicated measures for the period of
                             <strong>{{ formatOpcrPeriod(template.evaluation_year, template.included_quarters) }}</strong>.
                         </p>
                         <div class="mt-4 grid grid-cols-3 gap-4 text-center text-[10px]">
@@ -85,12 +85,12 @@ function printForm() {
                                     <img
                                         v-if="template.directorSignatureUrl"
                                         :src="template.directorSignatureUrl"
-                                        alt="EDNA IMELDA F. LEGAZPI e-signature"
+                                        :alt="`${template.director_name} e-signature`"
                                         class="max-h-10 max-w-full object-contain"
                                     />
                                 </div>
                                 <div class="border-t border-black pt-1.5">
-                                    EDNA IMELDA F. LEGAZPI<br />Director IV<br />Date: {{ template.opcrDate }}
+                                    {{ template.director_name }}<br />Director IV<br />Date: {{ template.opcrDate }}
                                 </div>
                             </div>
                             <div>
@@ -98,12 +98,12 @@ function printForm() {
                                     <img
                                         v-if="template.chairpersonSignatureUrl"
                                         :src="template.chairpersonSignatureUrl"
-                                        alt="SHIRLEY C. AGRUPIS, Ph.D. e-signature"
+                                        :alt="`${template.chairperson_name} e-signature`"
                                         class="max-h-10 max-w-full object-contain"
                                     />
                                 </div>
                                 <div class="border-t border-black pt-1.5">
-                                    Approved by:<br /><strong>SHIRLEY C. AGRUPIS, Ph.D.</strong><br />Chairperson
+                                    Approved by:<br /><strong>{{ template.chairperson_name }}</strong><br />Chairperson
                                 </div>
                             </div>
                             <div class="border-t border-black pt-1.5">

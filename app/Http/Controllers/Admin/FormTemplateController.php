@@ -10,6 +10,7 @@ use App\Models\IpcrSubmission;
 use App\Services\AuditLogger;
 use App\Services\CommitmentWeightRules;
 use App\Support\IpcrIncludedQuarters;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +19,8 @@ use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Illuminate\Http\UploadedFile;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Reader\Exception as SpreadsheetReaderException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -33,6 +36,34 @@ class FormTemplateController extends Controller
     public function create(): RedirectResponse
     {
         return redirect()->route('dashboard', ['tab' => 'forms']);
+    }
+
+    public function importExcel(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'file' => ['required', 'file', 'mimes:xlsx,xls', 'max:10240'],
+        ]);
+
+        $path = $data['file']->getRealPath();
+        if (!is_string($path) || $path === '') {
+            throw ValidationException::withMessages([
+                'file' => 'The uploaded Excel file is unavailable. Please try uploading it again.',
+            ]);
+        }
+
+        try {
+            $reader = IOFactory::createReaderForFile($path);
+            $reader->setReadDataOnly(true);
+            $spreadsheet = $reader->load($path);
+            $rows = $spreadsheet->getActiveSheet()->toArray('', false, false, false);
+            $spreadsheet->disconnectWorksheets();
+        } catch (SpreadsheetReaderException) {
+            throw ValidationException::withMessages([
+                'file' => 'The Excel file could not be opened. Please upload a valid .xlsx or .xls workbook.',
+            ]);
+        }
+
+        return response()->json(['rows' => $rows]);
     }
 
     public function store(Request $request): RedirectResponse
@@ -57,6 +88,8 @@ class FormTemplateController extends Controller
                 'included_quarters' => $data['included_quarters'],
                 'period_label' => $data['period_label'],
                 'title' => $data['title'] ?: $this->defaultTitle($data),
+                'director_name' => $data['director_name'] ?? null,
+                'chairperson_name' => $data['chairperson_name'] ?? null,
                 'status' => FormTemplateStatus::Draft,
             ]);
 
@@ -133,6 +166,8 @@ class FormTemplateController extends Controller
                 'included_quarters' => $data['included_quarters'],
                 'period_label' => $data['period_label'],
                 'title' => $data['title'] ?: $this->defaultTitle($data),
+                'director_name' => $data['director_name'] ?? null,
+                'chairperson_name' => $data['chairperson_name'] ?? null,
             ]);
 
             $oldPaths = $this->storeUploadedSignatures($form, $data);
@@ -268,6 +303,8 @@ class FormTemplateController extends Controller
             'included_quarters' => ['required', 'array', 'min:1'],
             'included_quarters.*' => ['integer', 'min:1', 'max:4'],
             'period_label' => ['nullable', 'string', 'max:32'],
+            'director_name' => ['nullable', 'string', 'max:255'],
+            'chairperson_name' => ['nullable', 'string', 'max:255'],
             'entries' => ['required', 'array', 'min:1'],
             'entries.*.id' => ['nullable', 'integer'],
             'entries.*.function_type' => ['required', 'in:core,strategic'],
